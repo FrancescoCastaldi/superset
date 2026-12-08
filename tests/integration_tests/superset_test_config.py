@@ -62,9 +62,18 @@ if "SUPERSET__SQLALCHEMY_EXAMPLES_URI" in os.environ:  # noqa: F405
 XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")  # noqa: F405
 
 
+def _is_file_sqlite_url(url) -> bool:
+    return (
+        url.get_backend_name() == "sqlite"
+        and bool(url.database)
+        and url.database not in {":memory:", "file::memory:"}
+        and url.query.get("mode") != "memory"
+    )
+
+
 def _xdist_sqlite_uri(uri: str) -> str:
     url = make_url(uri)
-    if not XDIST_WORKER or url.get_backend_name() != "sqlite" or not url.database:
+    if not XDIST_WORKER or not _is_file_sqlite_url(url):
         return uri
     root, ext = os.path.splitext(url.database)  # noqa: F405
     return url.set(database=f"{root}_{XDIST_WORKER}{ext}").render_as_string(
@@ -73,21 +82,38 @@ def _xdist_sqlite_uri(uri: str) -> str:
 
 
 if XDIST_WORKER:
-    _base_db = make_url(SQLALCHEMY_DATABASE_URI).database
+    _base_url = make_url(SQLALCHEMY_DATABASE_URI)
     SQLALCHEMY_DATABASE_URI = _xdist_sqlite_uri(SQLALCHEMY_DATABASE_URI)
     SQLALCHEMY_EXAMPLES_URI = _xdist_sqlite_uri(SQLALCHEMY_EXAMPLES_URI)
-    if (
-        make_url(SQLALCHEMY_DATABASE_URI).get_backend_name() == "sqlite"
-        and not os.environ.get("SUPERSET_XDIST_DB_READY")  # noqa: F405
-    ):
+    _db_ready = os.environ.get("SUPERSET_XDIST_DB_READY")  # noqa: F405
+    if not _db_ready:
         import shutil
 
-        _worker_db = make_url(SQLALCHEMY_DATABASE_URI).database
-        shutil.copyfile(_base_db, _worker_db)
-        _examples_db = make_url(SQLALCHEMY_EXAMPLES_URI).database
-        if _examples_db and _examples_db != _worker_db:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(_examples_db)  # noqa: F405
+        _worker_url = make_url(SQLALCHEMY_DATABASE_URI)
+        _worker_db = _worker_url.database if _is_file_sqlite_url(_worker_url) else None
+        if _is_file_sqlite_url(_base_url) and _worker_db:
+            _base_db = _base_url.database
+            if (
+                os.path.normcase(os.path.abspath(_worker_db))  # noqa: F405
+                != os.path.normcase(os.path.abspath(_base_db))  # noqa: F405
+                and os.path.exists(_base_db)  # noqa: F405
+            ):
+                for _suffix in ("-wal", "-shm", "-journal"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(f"{_worker_db}{_suffix}")  # noqa: F405
+                shutil.copyfile(_base_db, _worker_db)
+        _examples_url = make_url(SQLALCHEMY_EXAMPLES_URI)
+        if _is_file_sqlite_url(_examples_url):
+            _examples_db = _examples_url.database
+            _same_as_worker = bool(
+                _worker_db
+                and os.path.normcase(os.path.abspath(_examples_db))  # noqa: F405
+                == os.path.normcase(os.path.abspath(_worker_db))  # noqa: F405
+            )
+            if not _same_as_worker:
+                for _suffix in ("", "-wal", "-shm", "-journal"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(f"{_examples_db}{_suffix}")  # noqa: F405
         os.environ["SUPERSET_XDIST_DB_READY"] = "1"  # noqa: F405
 
 if "UPLOAD_FOLDER" in os.environ:  # noqa: F405

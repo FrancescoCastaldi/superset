@@ -117,6 +117,57 @@ def get_or_create_user(get_user, create_user) -> ab_models.User:
     return _get_user
 
 
+_XDIST_CELERY_WATCHDOG = """\
+import ctypes
+import os
+import runpy
+import signal
+import sys
+import threading
+import time
+
+ppid = int(sys.argv[1])
+sys.argv = ["celery", *sys.argv[2:]]
+
+
+def _enable_pdeathsig() -> None:
+    if sys.platform != "linux":
+        return
+    for lib_name in (None, "libc.so.6"):
+        try:
+            libc = ctypes.CDLL(lib_name, use_errno=True)
+            prctl = libc.prctl
+        except (AttributeError, OSError):
+            continue
+        prctl.argtypes = [
+            ctypes.c_int,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+        ]
+        prctl.restype = ctypes.c_int
+        prctl(1, signal.SIGKILL, 0, 0, 0)
+        return
+
+
+def _watch_parent() -> None:
+    while os.getppid() == ppid:
+        time.sleep(1.0)
+    os._exit(1)
+
+
+_enable_pdeathsig()
+if os.getppid() != ppid:
+    os._exit(1)
+
+if os.name == "posix":
+    threading.Thread(target=_watch_parent, daemon=True).start()
+
+runpy.run_module("celery", run_name="__main__")
+"""
+
+
 @pytest.fixture(autouse=True, scope="session")
 def xdist_celery_worker() -> Any:
     """
@@ -133,17 +184,34 @@ def xdist_celery_worker() -> Any:
         yield
         return
 
+    from sqlalchemy.engine import make_url
+
+    db_url = make_url(app.config["SQLALCHEMY_DATABASE_URI"])
+    if (
+        db_url.get_backend_name() != "sqlite"
+        or not db_url.database
+        or db_url.database in {":memory:", "file::memory:"}
+        or db_url.query.get("mode") == "memory"
+    ):
+        raise pytest.UsageError(
+            "pytest-xdist integration tests only support file-based SQLite "
+            "metadata DBs."
+        )
+
+    import atexit
     import subprocess  # noqa: S404
     import sys
     import tempfile
 
+    parent_pid = os.getpid()
     log_path = os.path.join(tempfile.gettempdir(), f"celery_{worker_id}.log")
     with open(log_path, "w") as log_file:
         proc = subprocess.Popen(  # noqa: S603
             [
                 sys.executable,
-                "-m",
-                "celery",
+                "-c",
+                _XDIST_CELERY_WATCHDOG,
+                str(parent_pid),
                 "--app=superset.tasks.celery_app:app",
                 "worker",
                 "--pool=threads",
@@ -155,12 +223,25 @@ def xdist_celery_worker() -> Any:
             stderr=subprocess.STDOUT,
             env=os.environ.copy(),
         )
-    yield
-    proc.terminate()
+
+    def _cleanup() -> None:
+        if proc.poll() is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            proc.wait()
+
+    atexit.register(_cleanup)
     try:
-        proc.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+        yield
+    finally:
+        atexit.unregister(_cleanup)
+        _cleanup()
 
 
 @pytest.fixture(autouse=True, scope="session")
