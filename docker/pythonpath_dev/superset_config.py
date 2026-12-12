@@ -112,7 +112,8 @@ FEATURE_FLAGS = {
     "PLAYWRIGHT_REPORTS_AND_THUMBNAILS": True,
 }
 ALERT_REPORTS_NOTIFICATION_DRY_RUN = True
-# Il worker raggiunge Superset sulla porta interna 8088 del container superset_app (non la 80)
+# Il worker raggiunge Superset sulla porta interna 8088 del container
+# superset_app (non la 80)
 WEBDRIVER_BASEURL = "http://superset_app:8088/"
 # The base URL for the email report hyperlinks.
 WEBDRIVER_BASEURL_USER_FRIENDLY = (
