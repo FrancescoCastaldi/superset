@@ -1508,7 +1508,7 @@ export default function transformProps(
     // The shift only runs when `timeCompare` is populated; otherwise the entry still
     // leads with the offset and can be read directly.
     return columns?.length
-      ? array.includes(columns[0])
+      ? columns.length > groupBy.length && array.includes(columns[0])
       : array.includes(seriesKey);
   };
 
@@ -1713,12 +1713,17 @@ export default function transformProps(
         labelPosition,
       },
     );
+    const isShiftedComparisonBar =
+      comparisonType === ComparisonType.Values &&
+      (hasOwn(labelMap, entryName)
+        ? isDerivedComparisonSeries(entryName)
+        : derivedSeries);
     // with a forecast the bars are predictions, not the data
     if (
       showAverageLine &&
       !forecastEnabled &&
       transformedSeries?.type === 'bar' &&
-      !derivedSeries &&
+      !isShiftedComparisonBar &&
       legendState?.[displayName] !== false
     ) {
       // each time offset is stacked on its own unless a dimension splits the stack
@@ -1843,7 +1848,13 @@ export default function transformProps(
           .map(({ name }) => getComparisonFormatter(String(name)))
           .find(Boolean) ??
         getCustomFormatter(customFormatters, metrics) ??
-        defaultFormatter);
+        getYAxisFormatter(
+          metrics,
+          forcePercentFormatter,
+          customFormatters,
+          defaultFormatter,
+          yAxisFormat,
+        ));
     averageLabelLines = [`${t('Average')}:`, averageFormatter(average)];
     series.push(
       transformAverageLine(average, isHorizontal, theme, {

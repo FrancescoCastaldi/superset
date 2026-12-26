@@ -1005,7 +1005,9 @@ export function getBarsAverage(
     heightsByKey.set(key, heights);
     (data as [unknown, unknown][]).forEach((datum, index) => {
       const value = datum[isHorizontal ? 0 : 1];
-      if (typeof value === 'number' && Number.isFinite(value)) {
+      // a bar with no category position is not drawn
+      const hasPosition = datum[isHorizontal ? 1 : 0] != null;
+      if (hasPosition && typeof value === 'number' && Number.isFinite(value)) {
         heights[index] = (heights[index] ?? 0) + value;
       }
     });

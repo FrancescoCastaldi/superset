@@ -1288,13 +1288,16 @@ const getAverageOptions = (
     labelMap = {},
     height,
     datasource,
+    xAxisColType = GenericDataType.String,
   }: {
     legendState?: Record<string, boolean>;
     height?: number;
     datasource?: EchartsTimeseriesTestDatasource;
     labelMap?: Record<string, string[]>;
+    xAxisColType?: GenericDataType;
   } = {},
 ) => {
+  const xAxisCol = (formData.x_axis as string) ?? 'month';
   const colnames = Object.keys(rows[0]);
   const chartProps = createEchartsTimeseriesTestChartProps<
     EchartsTimeseriesFormData,
@@ -1315,7 +1318,7 @@ const getAverageOptions = (
       createTestQueryData(rows, {
         colnames,
         coltypes: colnames.map(name =>
-          name === 'month' ? GenericDataType.String : GenericDataType.Numeric,
+          name === xAxisCol ? xAxisColType : GenericDataType.Numeric,
         ),
         label_map: labelMap,
       }),
@@ -1659,4 +1662,100 @@ test('a hidden average label takes no room from horizontal bars', () => {
   };
 
   expect(getRight(true)).toBe(getRight(false));
+});
+
+test('average label keeps a currency shared by several metrics', () => {
+  const { label } = getAverageLine(
+    [{ month: 'Jan', revenue: 200, cost: 400 }],
+    { metrics: ['revenue', 'cost'] },
+    {
+      datasource: {
+        columnFormats: { revenue: ',.2f', cost: ',.2f' },
+        currencyFormats: {
+          revenue: { symbol: 'USD', symbolPosition: 'prefix' },
+          cost: { symbol: 'USD', symbolPosition: 'prefix' },
+        },
+      },
+    },
+  );
+
+  expect(label.formatter).toBe('Average: $ 300.00');
+});
+
+test.each([
+  [OrientationType.Vertical, { yAxis: 150 }],
+  [OrientationType.Horizontal, { xAxis: 150 }],
+])(
+  'average line skips rows with a NULL date on a %s time axis',
+  (orientation, expected) => {
+    const markLine = getAverageLine(
+      [
+        { ds: null, sales: 1000 },
+        { ds: 1704067200000, sales: 100 },
+        { ds: 1706745600000, sales: 200 },
+      ],
+      {
+        x_axis: 'ds',
+        xAxisForceCategorical: false,
+        orientation,
+      },
+      { xAxisColType: GenericDataType.Temporal },
+    );
+
+    expect(markLine.data).toEqual([expected]);
+  },
+);
+
+test('average line keeps a dimension named like a time offset', () => {
+  const markLine = getAverageLine(
+    [
+      {
+        month: 'Jan',
+        'sales, 1 week ago': 100,
+        '1 week ago, 1 week ago': 1000,
+      },
+      {
+        month: 'Feb',
+        'sales, 1 week ago': 200,
+        '1 week ago, 1 week ago': 2000,
+      },
+    ],
+    {
+      groupby: ['region'],
+      time_compare: ['1 week ago'],
+      timeCompare: ['1 week ago'],
+      comparison_type: 'values',
+    },
+    {
+      labelMap: {
+        'sales, 1 week ago': ['sales', '1 week ago'],
+        '1 week ago, 1 week ago': ['1 week ago', '1 week ago'],
+      },
+    },
+  );
+
+  expect(markLine.data).toEqual([{ yAxis: 150 }]);
+});
+
+test('average line keeps a truncated dimension named like an offset', () => {
+  const markLine = getAverageLine(
+    [
+      { month: 'Jan', '1 week ago': 100, '1 week ago, 1 week ago': 1000 },
+      { month: 'Feb', '1 week ago': 200, '1 week ago, 1 week ago': 2000 },
+    ],
+    {
+      groupby: ['region'],
+      time_compare: ['1 week ago'],
+      timeCompare: ['1 week ago'],
+      comparison_type: 'values',
+    },
+    {
+      labelMap: {
+        '1 week ago': ['1 week ago'],
+        '1 week ago, 1 week ago': ['1 week ago', '1 week ago'],
+      },
+    },
+  );
+
+  expect(markLine.data).toEqual([{ yAxis: 150 }]);
 });
