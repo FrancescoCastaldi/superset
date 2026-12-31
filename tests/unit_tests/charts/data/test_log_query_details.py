@@ -422,6 +422,49 @@ def test_cache_only_read_misses_a_page_computed_against_other_totals(
     spy.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"contribution_totals": None}],
+    ids=["absent", "null"],
+)
+def test_page_without_totals_query_does_not_reuse_all_records_shares(
+    table: SqlaTable, data_cache: Cache, options: dict[str, Any]
+) -> None:
+    """
+    The same page with and without the all-records query has one cache key, so
+    the entry must record which totals its percentages were divided by.
+    """
+    page = _paged_contribution(0)[:1]
+    page[0]["post_processing"][0]["options"].update(options)
+
+    def share(body: dict[str, Any]) -> float:
+        return body["result"][0]["data"][0]["%revenue_sum"]
+
+    _, body = _request(table, _paged_contribution(0))
+    assert share(body) == pytest.approx(40 / 115)
+
+    logged, body = _request(table, page)
+    assert logged["is_cached"] == [None]
+    assert share(body) == pytest.approx(1.0)
+
+    logged, body = _request(table, page)
+    assert logged["is_cached"] == [True]
+    assert share(body) == pytest.approx(1.0)
+
+    _, body = _request(table, _paged_contribution(0))
+    assert share(body) == pytest.approx(40 / 115)
+
+
+def test_cache_only_read_without_totals_query_misses_all_records_shares(
+    table: SqlaTable, data_cache: Cache
+) -> None:
+    """The async path must not serve all-records shares to a page without totals."""
+    _request(table, _paged_contribution(0))
+
+    with pytest.raises(ChartDataCacheLoadError):
+        _command(table, _paged_contribution(0)[:1]).execute(force_cached=True)
+
+
 def test_declined_totals_write_keeps_the_response_consistent(
     table: SqlaTable, data_cache: Cache
 ) -> None:

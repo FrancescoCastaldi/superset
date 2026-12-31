@@ -403,6 +403,17 @@ def is_summable(series: pd.Series) -> bool:
     return infer_dtype(series, skipna=True) == "decimal"
 
 
+def _can_divide_by_own_sums(query: QueryObject) -> bool:
+    """Whether ``query`` has a result of its own when no totals are injected.
+
+    A page declaring a row-limit window does not: its step refuses without them.
+    """
+    return any(
+        pp.get("operation") == "contribution"
+        for pp in getattr(query, "post_processing", None) or ()
+    ) and not declares_window(query)
+
+
 def _resolve_override(overrides: dict[str, Any], key: str, inherited: Any) -> Any:
     """Return the value an annotation layer override resolves to.
 
@@ -830,7 +841,9 @@ class QueryContextProcessor:
         expected_totals = (
             self._query_contribution_totals(query_obj) if query_obj else None
         )
-        self._invalidate_stale_contribution_cache(cache, expected_totals, force_cached)
+        self._invalidate_stale_contribution_cache(
+            cache, query_obj, expected_totals, force_cached
+        )
 
         cache_resolution_ns = max(0, time.perf_counter_ns() - cache_resolution_start_ns)
         self._emit_cache_outcome(
@@ -1672,13 +1685,18 @@ class QueryContextProcessor:
     def _invalidate_stale_contribution_cache(
         cls,
         cache: QueryCacheManager,
+        query_obj: QueryObject,
         expected_totals: dict[str, Any] | None,
         force_cached: bool | None,
     ) -> None:
-        """Drop a cached page entry computed against different contribution totals."""
+        """Drop a cached page entry computed against different contribution totals.
+
+        The totals are left out of the cache key, so a page with and without a
+        totals query shares one entry.
+        """
         if (
             cache.is_loaded
-            and expected_totals is not None
+            and (expected_totals is not None or _can_divide_by_own_sums(query_obj))
             and not cls._contribution_totals_match(
                 cache.contribution_totals, expected_totals
             )
@@ -1729,10 +1747,15 @@ class QueryContextProcessor:
 
     @staticmethod
     def _contribution_totals_match(
-        cached: dict[str, Any] | None, expected: dict[str, Any]
+        cached: dict[str, Any] | None, expected: dict[str, Any] | None
     ) -> bool:
-        """Whether cached contribution totals match the expected totals."""
-        if cached is None or cached.keys() != expected.keys():
+        """Whether cached contribution totals match the expected totals.
+
+        ``None`` means no separate totals: the shares are of the page's own sums.
+        """
+        if cached is None or expected is None:
+            return cached is expected
+        if cached.keys() != expected.keys():
             return False
         for key, expected_value in expected.items():
             cached_value = cached[key]
